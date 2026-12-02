@@ -1,117 +1,151 @@
+import math
 import random
-import numpy as np
 
-# Matrice des distances entre les villes
-distance_matrix = [
+
+# math.inf marks a route between two cities as unavailable.
+DISTANCES = [
     [0, 2, 2, 7, 15, 2, 5, 7, 6, 5],
     [2, 0, 10, 4, 7, 3, 7, 15, 8, 2],
     [2, 10, 0, 1, 4, 3, 3, 4, 2, 3],
     [7, 4, 1, 0, 2, 15, 7, 7, 5, 4],
     [7, 10, 4, 2, 0, 7, 3, 2, 2, 7],
     [2, 3, 3, 7, 7, 0, 1, 7, 2, 10],
-    [5, 7, 3, 7, 3, 1, 0, 2, 1, float('inf')],
+    [5, 7, 3, 7, 3, 1, 0, 2, 1, math.inf],
     [7, 7, 4, 7, 2, 7, 2, 0, 1, 10],
     [6, 8, 2, 5, 2, 2, 1, 1, 0, 15],
-    [5, 2, 3, 4, 7, 10, float('inf'), 10, 15, 0]
+    [5, 2, 3, 4, 7, 10, math.inf, 10, 15, 0],
 ]
 
-# Matrice des phéromones sur les arêtes entre les villes
-pheromone_matrix = np.ones_like(distance_matrix) / 10  # Initialisation des niveaux de phéromones
 
-# Paramètres de l'algorithme ACO (Ant Colony Optimization)
-num_ants = 20
-taux_evaporation = 0.5
-depot_pheromones = 1.0
-alpha = 1.0
-beta = 2.0
+def validate_distances(distances):
+    size = len(distances)
+    if size < 2 or any(len(row) != size for row in distances):
+        raise ValueError("The distance matrix must be square and contain at least two cities.")
 
-# Fonction pour calculer la distance totale d'un chemin
-def calculer_distance_totale(chemin):
-    distance = 0
-    for i in range(len(chemin) - 1):
-        distance += distance_matrix[chemin[i]][chemin[i + 1]]
-    distance += distance_matrix[chemin[-1]][chemin[0]]  # Ajout de la distance de la dernière ville à la première ville
-    return distance
+    for row_index, row in enumerate(distances):
+        for column_index, distance in enumerate(row):
+            if row_index == column_index:
+                if distance != 0:
+                    raise ValueError("The distance matrix diagonal must be zero.")
+            elif math.isnan(distance) or distance <= 0:
+                raise ValueError("Off-diagonal distances must be positive or infinity.")
 
-# Fonction pour effectuer le tour d'une fourmi
-def tour_de_fourmi():
-    ville_depart = random.randint(0, len(distance_matrix) - 1)
-    visite = set([ville_depart])
-    chemin = [ville_depart]
 
-    while len(visite) < len(distance_matrix):
-        ville_actuelle = chemin[-1]
-        probabilites = calculer_probabilites(ville_actuelle, visite)
-        prochaine_ville = choisir_prochaine_ville(probabilites)
-        visite.add(prochaine_ville)
-        chemin.append(prochaine_ville)
+def tour_length(tour, distances):
+    # The tour returns to its starting city after visiting every city.
+    total = sum(
+        distances[source][destination]
+        for source, destination in zip(tour, tour[1:])
+    )
+    return total + distances[tour[-1]][tour[0]]
 
-    return chemin
 
-# Fonction pour calculer les probabilités de déplacement depuis une ville
-def calculer_probabilites(ville_actuelle, visite):
-    valeurs_pheromones = pheromone_matrix[ville_actuelle]
-    probabilites = []
+def build_tour(distances, pheromones, alpha, beta, rng):
+    city_count = len(distances)
+    start = rng.randrange(city_count)
+    tour = [start]
+    unvisited = set(range(city_count))
+    unvisited.remove(start)
 
-    for ville in range(len(distance_matrix)):
-        if ville not in visite:
-            distance = distance_matrix[ville_actuelle][ville]
-            pheromone = valeurs_pheromones[ville]
-            probabilite = (pheromone ** alpha) * ((1 / distance) ** beta)
-            probabilites.append((ville, probabilite))
+    while unvisited:
+        current = tour[-1]
+        options = []
+        log_weights = []
 
-    total_prob = sum(prob for _, prob in probabilites)
-    probabilites = [(ville, prob / total_prob) for ville, prob in probabilites]
+        for city in sorted(unvisited):
+            distance = distances[current][city]
+            if not math.isfinite(distance):
+                continue
+            # The final choice must also allow the tour to return to its start.
+            if len(unvisited) == 1 and not math.isfinite(distances[city][start]):
+                continue
 
-    return probabilites
+            # Stronger pheromones and shorter distances make a city more likely to be chosen.
+            pheromone = max(pheromones[current][city], 1e-300)
+            options.append(city)
+            log_weights.append(alpha * math.log(pheromone) - beta * math.log(distance))
 
-# Fonction pour choisir la prochaine ville en fonction des probabilités
-def choisir_prochaine_ville(probabilites):
-    rand = random.random()
-    prob_cumulative = 0
+        if not options:
+            # No complete tour can be built from the current city.
+            return None
 
-    for ville, prob in probabilites:
-        prob_cumulative += prob
-        if rand <= prob_cumulative:
-            return ville
+        # Subtracting the maximum prevents overflow when calculating the weights.
+        largest_log_weight = max(log_weights)
+        weights = [math.exp(value - largest_log_weight) for value in log_weights]
+        next_city = rng.choices(options, weights=weights, k=1)[0]
+        tour.append(next_city)
+        unvisited.remove(next_city)
 
-# Fonction pour mettre à jour les niveaux de phéromones sur les arêtes
-def mettre_a_jour_pheromones(chemins):
-    for i in range(len(pheromone_matrix)):
-        for j in range(len(pheromone_matrix[i])):
-            pheromone_matrix[i][j] *= taux_evaporation
+    return tour
 
-    for chemin in chemins:
-        distance = calculer_distance_totale(chemin)
-        for i in range(len(chemin) - 1):
-            pheromone_matrix[chemin[i]][chemin[i + 1]] += depot_pheromones / distance
-        pheromone_matrix[chemin[-1]][chemin[0]] += depot_pheromones / distance
 
-# Fonction principale de l'ACO pour trouver le meilleur chemin
-def colonie_de_fourmis(nb_fourmis, nb_iterations):
-    global pheromone_matrix
-    meilleur_chemin = None
-    meilleure_distance = float('inf')
+def ant_colony_search(
+    distances,
+    ant_count=20,
+    iterations=100,
+    evaporation_rate=0.5,
+    alpha=1.0,
+    beta=2.0,
+    seed=None,
+):
+    validate_distances(distances)
+    if ant_count < 1 or iterations < 1:
+        raise ValueError("ant_count and iterations must be positive.")
+    if not math.isfinite(evaporation_rate) or not 0 <= evaporation_rate <= 1:
+        raise ValueError("evaporation_rate must be finite and between 0 and 1.")
+    if not math.isfinite(alpha) or not math.isfinite(beta) or alpha < 0 or beta < 0:
+        raise ValueError("alpha and beta must be finite and non-negative.")
 
-    for iteration in range(nb_iterations):
-        chemins_fourmis = [tour_de_fourmi() for _ in range(nb_fourmis)]
-        mettre_a_jour_pheromones(chemins_fourmis)
+    # A local generator makes runs reproducible without changing global random state.
+    rng = random.Random(seed)
+    city_count = len(distances)
+    pheromones = [[0.1] * city_count for _ in range(city_count)]
+    best_tour = None
+    best_length = math.inf
 
-        meilleur_chemin_actuel = min(chemins_fourmis, key=lambda chemin: calculer_distance_totale(chemin))
-        meilleure_distance_actuelle = calculer_distance_totale(meilleur_chemin_actuel)
+    for _ in range(iterations):
+        tours = []
+        attempts = 0
+        max_attempts = ant_count * 100
 
-        if meilleure_distance_actuelle < meilleure_distance:
-            meilleur_chemin = meilleur_chemin_actuel
-            meilleure_distance = meilleure_distance_actuelle
+        while len(tours) < ant_count and attempts < max_attempts:
+            attempts += 1
+            tour = build_tour(distances, pheromones, alpha, beta, rng)
+            if tour is None:
+                continue
+            length = tour_length(tour, distances)
+            if math.isfinite(length):
+                tours.append((tour, length))
 
-    return meilleur_chemin
+        if not tours:
+            raise RuntimeError("Could not construct a complete tour from the distance matrix.")
 
-# Paramètres de l'ACO
-nb_iterations_aco = 100
+        iteration_best, iteration_length = min(tours, key=lambda item: item[1])
+        if iteration_length < best_length:
+            best_tour = iteration_best[:]
+            best_length = iteration_length
 
-# Appliquer l'Algorithme de Colonie de Fourmis (ACO)
-chemin_final = colonie_de_fourmis(num_ants, nb_iterations_aco)
+        # Evaporation reduces the influence of older trails.
+        for row in pheromones:
+            for city in range(city_count):
+                row[city] *= evaporation_rate
 
-# Afficher les résultats
-print("Meilleur Chemin:", chemin_final)
-print("Distance Totale:", calculer_distance_totale(chemin_final))
+        for tour, length in tours:
+            # Shorter tours deposit more pheromone.
+            deposit = 1.0 / length
+            cycle = tour + [tour[0]]
+            for source, destination in zip(cycle, cycle[1:]):
+                pheromones[source][destination] += deposit
+
+    return best_tour, best_length
+
+
+def main():
+    best_tour, best_length = ant_colony_search(DISTANCES, seed=42)
+    print("Best tour:", best_tour)
+    print("Total distance:", best_length)
+
+
+if __name__ == "__main__":
+    # Run the search only when this file is executed directly.
+    main()
